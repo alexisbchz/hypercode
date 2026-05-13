@@ -8,6 +8,7 @@ const Io = std.Io;
 
 const cli = @import("cli.zig");
 const config = @import("config.zig");
+const openrouter = @import("openrouter.zig");
 
 const version = "0.1.0";
 
@@ -59,10 +60,19 @@ pub fn main(init: std.process.Init) !void {
         ),
     };
 
-    try stdout.print("model:  {s}\n", .{cfg.model});
-    try stdout.print("prompt: {s}\n", .{cfg.prompt});
-    try stdout.writeAll("(no model call yet — that's Post 03.)\n");
-    try stdout.flush();
+    const gpa = init.gpa;
+    const result = try openrouter.call(gpa, io, cfg.api_key, cfg.model, cfg.prompt);
+    switch (result) {
+        .ok => |text| {
+            defer gpa.free(text);
+            try stdout.writeAll(text);
+            try stdout.writeAll("\n");
+            try stdout.flush();
+        },
+        .network_error => fail(stderr, "could not reach {s}", .{openrouter.endpoint}),
+        .http_status => |code| fail(stderr, "{s} returned HTTP {d}", .{ openrouter.endpoint, code }),
+        .bad_response => fail(stderr, "unexpected response shape from {s}", .{openrouter.endpoint}),
+    }
 }
 
 fn print_help(stdout: *Io.Writer) !void {
@@ -100,4 +110,5 @@ test "version is non-empty" {
 test {
     _ = @import("cli.zig");
     _ = @import("config.zig");
+    _ = @import("openrouter.zig");
 }
