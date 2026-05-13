@@ -7,7 +7,7 @@ const std = @import("std");
 
 pub const endpoint = "https://openrouter.ai/api/v1/chat/completions";
 
-const Message = struct {
+pub const Message = struct {
     role: []const u8,
     content: []const u8,
 };
@@ -39,10 +39,9 @@ pub fn call(
     io: std.Io,
     api_key: []const u8,
     model: []const u8,
-    prompt: []const u8,
+    messages: []const Message,
 ) !Result {
-    const messages = [_]Message{.{ .role = "user", .content = prompt }};
-    const req = Request{ .model = model, .messages = &messages };
+    const req = Request{ .model = model, .messages = messages };
 
     const payload = try std.json.Stringify.valueAlloc(gpa, req, .{});
     defer gpa.free(payload);
