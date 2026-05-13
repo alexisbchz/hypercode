@@ -1,15 +1,14 @@
 //! Hypercode — entry point.
-//!
-//! Post 02: parse CLI args, resolve config, and dry-run print the effective
-//! request shape. The actual model call lands in Post 03.
 
 const std = @import("std");
 const Io = std.Io;
 
 const cli = @import("cli.zig");
 const config = @import("config.zig");
+const constants = @import("constants.zig");
 const openrouter = @import("openrouter.zig");
 const session_mod = @import("session.zig");
+const tools = @import("tools.zig");
 
 const version = "0.1.0";
 
@@ -17,19 +16,18 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
 
-    var stdout_buffer: [4096]u8 = undefined;
+    var stdout_buffer: [constants.stdout_buffer_bytes]u8 = undefined;
     var stdout_writer: Io.File.Writer = .init(.stdout(), io, &stdout_buffer);
     const stdout = &stdout_writer.interface;
 
-    var stderr_buffer: [1024]u8 = undefined;
+    var stderr_buffer: [constants.stderr_buffer_bytes]u8 = undefined;
     var stderr_writer: Io.File.Writer = .init(.stderr(), io, &stderr_buffer);
     const stderr = &stderr_writer.interface;
 
     const argv_all = try init.minimal.args.toSlice(arena);
     const argv = if (argv_all.len > 0) argv_all[1..] else argv_all;
 
-    const parsed = cli.parse(argv);
-    const args = switch (parsed) {
+    const args = switch (cli.parse(argv)) {
         .ok => |a| a,
         .unknown_flag => |f| fail(stderr, "unknown flag '{s}'", .{f}),
         .missing_value => |f| fail(stderr, "'{s}' requires a value", .{f}),
@@ -65,16 +63,16 @@ pub fn main(init: std.process.Init) !void {
     var session = session_mod.Session.init(gpa);
     defer session.deinit();
 
-    if (cfg.prompt) |p| try session.append(.user, p);
+    if (cfg.prompt) |p| try session.append_user(try gpa.dupe(u8, p));
 
     if (cfg.interactive) {
         try repl(gpa, io, cfg, &session, stdout, stderr);
     } else {
-        try one_turn(gpa, io, cfg, &session, stdout, stderr);
+        try answer(gpa, io, cfg, &session, stdout, stderr);
     }
 }
 
-fn one_turn(
+fn answer(
     gpa: std.mem.Allocator,
     io: std.Io,
     cfg: config.Config,
@@ -82,21 +80,47 @@ fn one_turn(
     stdout: *Io.Writer,
     stderr: *Io.Writer,
 ) !void {
-    const wire = try to_wire(gpa, session.messages.items);
-    defer gpa.free(wire);
+    var i: u8 = 0;
+    while (i < constants.tool_iterations_max) : (i += 1) {
+        const result = try openrouter.call(gpa, io, cfg.api_key, cfg.model, session.messages.items);
+        switch (result) {
+            .text => |text| {
+                try stdout.writeAll(text);
+                try stdout.writeAll("\n");
+                try stdout.flush();
+                try session.append_assistant_text(text);
+                return;
+            },
+            .tool_calls => |calls| {
+                try session.append_assistant_tool_calls(calls);
+                for (calls) |c| try run_one_tool(gpa, io, session, stderr, c);
+            },
+            .network_error => fail(stderr, "could not reach {s}", .{openrouter.endpoint}),
+            .http_status => |code| fail(stderr, "{s} returned HTTP {d}", .{ openrouter.endpoint, code }),
+            .bad_response => fail(stderr, "unexpected response shape from {s}", .{openrouter.endpoint}),
+        }
+    }
+    fail(stderr, "agent loop exceeded {d} iterations", .{constants.tool_iterations_max});
+}
 
-    const result = try openrouter.call(gpa, io, cfg.api_key, cfg.model, wire);
-    switch (result) {
-        .ok => |text| {
-            defer gpa.free(text);
-            try stdout.writeAll(text);
-            try stdout.writeAll("\n");
-            try stdout.flush();
-            try session.append(.assistant, text);
-        },
-        .network_error => fail(stderr, "could not reach {s}", .{openrouter.endpoint}),
-        .http_status => |code| fail(stderr, "{s} returned HTTP {d}", .{ openrouter.endpoint, code }),
-        .bad_response => fail(stderr, "unexpected response shape from {s}", .{openrouter.endpoint}),
+fn run_one_tool(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    session: *session_mod.Session,
+    stderr: *Io.Writer,
+    c: session_mod.ToolCall,
+) !void {
+    try stderr.print("→ {s}({s})\n", .{ c.name, c.arguments_json });
+    try stderr.flush();
+
+    const id = try gpa.dupe(u8, c.id);
+    if (tools.run(gpa, io, c.name, c.arguments_json)) |out| {
+        try session.append_tool_result(id, out);
+    } else |err| {
+        try stderr.print("× {s} failed: {s}\n", .{ c.name, @errorName(err) });
+        try stderr.flush();
+        const msg = try std.fmt.allocPrint(gpa, "tool '{s}' failed: {s}", .{ c.name, @errorName(err) });
+        try session.append_tool_result(id, msg);
     }
 }
 
@@ -108,10 +132,9 @@ fn repl(
     stdout: *Io.Writer,
     stderr: *Io.Writer,
 ) !void {
-    // If we have a seed prompt, answer it first.
-    if (session.messages.items.len > 0) try one_turn(gpa, io, cfg, session, stdout, stderr);
+    if (session.messages.items.len > 0) try answer(gpa, io, cfg, session, stdout, stderr);
 
-    var stdin_buffer: [4096]u8 = undefined;
+    var stdin_buffer: [constants.stdin_buffer_bytes]u8 = undefined;
     var stdin_reader: Io.File.Reader = .init(.stdin(), io, &stdin_buffer);
     const stdin = &stdin_reader.interface;
 
@@ -131,20 +154,9 @@ fn repl(
         if (trimmed.len == 0) continue;
         if (std.mem.eql(u8, trimmed, "/quit") or std.mem.eql(u8, trimmed, "/exit")) return;
 
-        try session.append(.user, trimmed);
-        try one_turn(gpa, io, cfg, session, stdout, stderr);
+        try session.append_user(try gpa.dupe(u8, trimmed));
+        try answer(gpa, io, cfg, session, stdout, stderr);
     }
-}
-
-fn to_wire(
-    gpa: std.mem.Allocator,
-    messages: []const session_mod.Message,
-) ![]const openrouter.Message {
-    const wire = try gpa.alloc(openrouter.Message, messages.len);
-    for (messages, 0..) |m, i| {
-        wire[i] = .{ .role = @tagName(m.role), .content = m.content };
-    }
-    return wire;
 }
 
 fn print_help(stdout: *Io.Writer) !void {
@@ -162,6 +174,9 @@ fn print_help(stdout: *Io.Writer) !void {
         \\  --api-key <key>    OpenRouter API key (or OPENROUTER_API_KEY)
         \\  --version          Print the version and exit
         \\  -h, --help         Print this help and exit
+        \\
+        \\Tools (always available to the model):
+        \\  read    Read the contents of a UTF-8 text file.
         \\
         \\Environment:
         \\  OPENROUTER_API_KEY   Required unless --api-key is given.
@@ -187,4 +202,5 @@ test {
     _ = @import("config.zig");
     _ = @import("openrouter.zig");
     _ = @import("session.zig");
+    _ = @import("tools.zig");
 }
