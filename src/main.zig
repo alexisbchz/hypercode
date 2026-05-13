@@ -29,9 +29,9 @@ pub fn main(init: std.process.Init) !void {
     const parsed = cli.parse(argv);
     const args = switch (parsed) {
         .ok => |a| a,
-        .unknown_flag => |f| return fail(stderr, "unknown flag '{s}'", .{f}),
-        .missing_value => |f| return fail(stderr, "'{s}' requires a value", .{f}),
-        .too_many_positionals => return fail(stderr, "too many positional arguments", .{}),
+        .unknown_flag => |f| fail(stderr, "unknown flag '{s}'", .{f}),
+        .missing_value => |f| fail(stderr, "'{s}' requires a value", .{f}),
+        .too_many_positionals => fail(stderr, "too many positional arguments", .{}),
     };
 
     if (args.help) {
@@ -47,12 +47,12 @@ pub fn main(init: std.process.Init) !void {
 
     const cfg = switch (config.resolve(args, init.minimal.environ)) {
         .ok => |c| c,
-        .no_api_key => return fail(
+        .no_api_key => fail(
             stderr,
             "no API key. Set {s} or pass --api-key.",
             .{config.env_api_key},
         ),
-        .no_prompt => return fail(
+        .no_prompt => fail(
             stderr,
             "missing prompt. Usage: hypercode [options] <prompt>",
             .{},
@@ -85,10 +85,10 @@ fn print_help(stdout: *Io.Writer) !void {
     );
 }
 
-fn fail(stderr: *Io.Writer, comptime fmt: []const u8, args: anytype) !void {
-    try stderr.print("error: " ++ fmt ++ "\n", args);
-    try stderr.writeAll("Run `hypercode --help` for usage.\n");
-    try stderr.flush();
+fn fail(stderr: *Io.Writer, comptime fmt: []const u8, args: anytype) noreturn {
+    stderr.print("error: " ++ fmt ++ "\n", args) catch {};
+    stderr.writeAll("Run `hypercode --help` for usage.\n") catch {};
+    stderr.flush() catch {};
     std.process.exit(2);
 }
 
