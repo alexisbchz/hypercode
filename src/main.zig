@@ -9,6 +9,7 @@ const Io = std.Io;
 const cli = @import("cli.zig");
 const config = @import("config.zig");
 const openrouter = @import("openrouter.zig");
+const session_mod = @import("session.zig");
 
 const version = "0.1.0";
 
@@ -61,13 +62,37 @@ pub fn main(init: std.process.Init) !void {
     };
 
     const gpa = init.gpa;
-    const result = try openrouter.call(gpa, io, cfg.api_key, cfg.model, cfg.prompt);
+    var session = session_mod.Session.init(gpa);
+    defer session.deinit();
+
+    if (cfg.prompt) |p| try session.append(.user, p);
+
+    if (cfg.interactive) {
+        try repl(gpa, io, cfg, &session, stdout, stderr);
+    } else {
+        try one_turn(gpa, io, cfg, &session, stdout, stderr);
+    }
+}
+
+fn one_turn(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    cfg: config.Config,
+    session: *session_mod.Session,
+    stdout: *Io.Writer,
+    stderr: *Io.Writer,
+) !void {
+    const wire = try to_wire(gpa, session.messages.items);
+    defer gpa.free(wire);
+
+    const result = try openrouter.call(gpa, io, cfg.api_key, cfg.model, wire);
     switch (result) {
         .ok => |text| {
             defer gpa.free(text);
             try stdout.writeAll(text);
             try stdout.writeAll("\n");
             try stdout.flush();
+            try session.append(.assistant, text);
         },
         .network_error => fail(stderr, "could not reach {s}", .{openrouter.endpoint}),
         .http_status => |code| fail(stderr, "{s} returned HTTP {d}", .{ openrouter.endpoint, code }),
@@ -75,13 +100,63 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
+fn repl(
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    cfg: config.Config,
+    session: *session_mod.Session,
+    stdout: *Io.Writer,
+    stderr: *Io.Writer,
+) !void {
+    // If we have a seed prompt, answer it first.
+    if (session.messages.items.len > 0) try one_turn(gpa, io, cfg, session, stdout, stderr);
+
+    var stdin_buffer: [4096]u8 = undefined;
+    var stdin_reader: Io.File.Reader = .init(.stdin(), io, &stdin_buffer);
+    const stdin = &stdin_reader.interface;
+
+    while (true) {
+        try stdout.writeAll("> ");
+        try stdout.flush();
+
+        const raw = stdin.takeDelimiterInclusive('\n') catch |err| switch (err) {
+            error.EndOfStream => {
+                try stdout.writeAll("\n");
+                try stdout.flush();
+                return;
+            },
+            else => return err,
+        };
+        const trimmed = std.mem.trim(u8, raw, " \t\r\n");
+        if (trimmed.len == 0) continue;
+        if (std.mem.eql(u8, trimmed, "/quit") or std.mem.eql(u8, trimmed, "/exit")) return;
+
+        try session.append(.user, trimmed);
+        try one_turn(gpa, io, cfg, session, stdout, stderr);
+    }
+}
+
+fn to_wire(
+    gpa: std.mem.Allocator,
+    messages: []const session_mod.Message,
+) ![]const openrouter.Message {
+    const wire = try gpa.alloc(openrouter.Message, messages.len);
+    for (messages, 0..) |m, i| {
+        wire[i] = .{ .role = @tagName(m.role), .content = m.content };
+    }
+    return wire;
+}
+
 fn print_help(stdout: *Io.Writer) !void {
     try stdout.writeAll(
         \\hypercode — an LLM coding agent
         \\
-        \\Usage: hypercode [options] <prompt>
+        \\Usage:
+        \\  hypercode [options] <prompt>      single-shot
+        \\  hypercode -i [<prompt>]           interactive REPL
         \\
         \\Options:
+        \\  -i, --interactive  Start a REPL. /quit or Ctrl-D to exit.
         \\  --model <name>     Model to use (default: anthropic/claude-sonnet-4.6,
         \\                     or HYPERCODE_MODEL)
         \\  --api-key <key>    OpenRouter API key (or OPENROUTER_API_KEY)
@@ -111,4 +186,5 @@ test {
     _ = @import("cli.zig");
     _ = @import("config.zig");
     _ = @import("openrouter.zig");
+    _ = @import("session.zig");
 }
