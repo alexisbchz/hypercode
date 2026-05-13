@@ -10,6 +10,7 @@ const assert = std.debug.assert;
 pub const Args = struct {
     help: bool = false,
     version: bool = false,
+    interactive: bool = false,
     model: ?[:0]const u8 = null,
     api_key: ?[:0]const u8 = null,
     prompt: ?[:0]const u8 = null,
@@ -34,6 +35,8 @@ pub fn parse(argv: []const [:0]const u8) Result {
 
         if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
             out.help = true;
+        } else if (std.mem.eql(u8, arg, "-i") or std.mem.eql(u8, arg, "--interactive")) {
+            out.interactive = true;
         } else if (std.mem.eql(u8, arg, "--version")) {
             out.version = true;
         } else if (std.mem.eql(u8, arg, "--model")) {
