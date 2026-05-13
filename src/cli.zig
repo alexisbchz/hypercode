@@ -42,14 +42,13 @@ pub fn parse(argv: []const [:0]const u8) Result {
         } else if (std.mem.eql(u8, arg, "--api-key")) {
             const value = take_value(argv, &i) orelse return .{ .missing_value = arg };
             out.api_key = value;
-        } else if (std.mem.startsWith(u8, arg, "--") or std.mem.startsWith(u8, arg, "-")) {
+        } else if (std.mem.startsWith(u8, arg, "-")) {
             return .{ .unknown_flag = arg };
         } else {
             if (out.prompt != null) return .too_many_positionals;
             out.prompt = arg;
         }
     }
-    assert(i == argv.len);
     return .{ .ok = out };
 }
 
@@ -64,51 +63,47 @@ fn take_value(argv: []const [:0]const u8, i_inout: *usize) ?[:0]const u8 {
 
 const testing = std.testing;
 
-fn args_of(slice: []const [:0]const u8) []const [:0]const u8 {
-    return slice;
-}
-
 test "empty argv → empty Args" {
-    const r = parse(args_of(&.{}));
+    const r = parse(&.{});
     try testing.expectEqualStrings("ok", @tagName(r));
     try testing.expect(r.ok.prompt == null);
     try testing.expect(r.ok.model == null);
 }
 
 test "--help and -h both set help" {
-    const long = parse(args_of(&.{"--help"}));
+    const long = parse(&.{"--help"});
     try testing.expect(long.ok.help);
-    const short = parse(args_of(&.{"-h"}));
+    const short = parse(&.{"-h"});
     try testing.expect(short.ok.help);
 }
 
 test "--model expects a value" {
-    const r = parse(args_of(&.{ "--model", "poolside/poolside-1" }));
+    const r = parse(&.{ "--model", "poolside/poolside-1" });
     try testing.expectEqualStrings("poolside/poolside-1", r.ok.model.?);
 }
 
 test "--model with no value reports missing_value" {
-    const r = parse(args_of(&.{"--model"}));
+    const r = parse(&.{"--model"});
     try testing.expectEqualStrings("--model", r.missing_value);
 }
 
 test "unknown flag is rejected" {
-    const r = parse(args_of(&.{"--what"}));
+    const r = parse(&.{"--what"});
     try testing.expectEqualStrings("--what", r.unknown_flag);
 }
 
 test "positional becomes prompt" {
-    const r = parse(args_of(&.{"fix the bug"}));
+    const r = parse(&.{"fix the bug"});
     try testing.expectEqualStrings("fix the bug", r.ok.prompt.?);
 }
 
 test "two positionals are rejected" {
-    const r = parse(args_of(&.{ "one", "two" }));
+    const r = parse(&.{ "one", "two" });
     try testing.expectEqualStrings("too_many_positionals", @tagName(r));
 }
 
 test "flags and prompt can interleave" {
-    const r = parse(args_of(&.{ "--model", "x/y", "fix it", "--api-key", "sk-abc" }));
+    const r = parse(&.{ "--model", "x/y", "fix it", "--api-key", "sk-abc" });
     try testing.expectEqualStrings("x/y", r.ok.model.?);
     try testing.expectEqualStrings("fix it", r.ok.prompt.?);
     try testing.expectEqualStrings("sk-abc", r.ok.api_key.?);
